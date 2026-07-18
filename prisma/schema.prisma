@@ -1,0 +1,576 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql" // change to "postgresql" if using Postgres
+  url      = env("DATABASE_URL")
+}
+
+enum Status {
+  ACTIVE
+  INACTIVE
+  DRAFT
+}
+
+enum LocationType {
+  CITY
+  LOCALITY
+}
+
+enum UserRole {
+  ADMIN
+  VENDOR
+  CUSTOMER
+}
+
+enum KycStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  RESUBMIT_REQUIRED
+}
+
+enum DocumentType {
+  AADHAAR
+  PAN
+  GST
+  BUSINESS_LICENSE
+  VEHICLE_RC
+  DRIVING_LICENSE
+  BANK_PASSBOOK
+  OTHER
+}
+
+enum LeadStatus {
+  NEW
+  BROADCASTING
+  ASSIGNED
+  COMPLETED
+  CANCELLED
+  EXPIRED
+}
+
+enum OfferStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  EXPIRED
+}
+
+enum QuotationStatus {
+  DRAFT
+  SENT
+  ACCEPTED
+  REJECTED
+  EXPIRED
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum VehicleType {
+  MINI_TRUCK
+  TATA_ACE
+  LCV_14FT
+  LCV_17FT
+  TRUCK_19FT
+  TRUCK_22FT
+  BIKE
+  CUSTOM
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  RAZORPAY
+  PHONEPE
+  COD
+  WALLET
+}
+
+enum WalletTxnType {
+  CREDIT
+  DEBIT
+}
+
+enum PayoutStatus {
+  PENDING
+  PROCESSED
+  FAILED
+}
+
+model CategoryTemplate {
+  id             String     @id @default(cuid())
+  name           String
+  slug           String     @unique
+  fieldsSchema   Json
+  sectionsSchema Json
+  status         Status     @default(ACTIVE)
+  categories     Category[]
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+}
+
+model Category {
+  id           String            @id @default(cuid())
+  name         String
+  slug         String            @unique
+  templateId   String
+  template     CategoryTemplate  @relation(fields: [templateId], references: [id])
+  templateData Json
+  icon         String?
+  bannerImage  String?
+  status       Status            @default(ACTIVE)
+  sortOrder    Int               @default(0)
+  metaTitle    String?
+  metaDesc     String?           @db.Text
+  pages        LocationPage[]
+  vendors      VendorCategory[]
+  leads        Lead[]
+  pricingRules PricingRule[]
+  commissionSetting CommissionSetting?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@index([slug])
+}
+
+model Location {
+  id           String        @id @default(cuid())
+  name         String
+  slug         String        @unique
+  type         LocationType  @default(CITY)
+  state        String?
+  parentCityId String?
+  parentCity   Location?     @relation("CityToLocality", fields: [parentCityId], references: [id])
+  localities   Location[]    @relation("CityToLocality")
+  lat          Float?
+  lng          Float?
+  status       Status        @default(ACTIVE)
+  pages        LocationPage[]
+  vendorAreas  VendorServiceArea[]
+  leads        Lead[]
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@index([slug])
+  @@index([parentCityId])
+}
+
+// ==================== MODULE 2: Vendor Onboarding & KYC ====================
+
+model User {
+  id            String    @id @default(cuid())
+  name          String
+  email         String?   @unique
+  phone         String    @unique
+  passwordHash  String?
+  role          UserRole  @default(CUSTOMER)
+  vendor        Vendor?
+  leads         Lead[]
+  reviews       Review[]
+  referralsMade Referral[] @relation("ReferrerUser")
+  referralsReceived Referral[] @relation("RefereeUser")
+  deviceTokens  DeviceToken[]
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+}
+
+model Vendor {
+  id                String        @id @default(cuid())
+  userId            String        @unique
+  user              User          @relation(fields: [userId], references: [id])
+  businessName      String
+  ownerName         String
+  phone             String
+  altPhone          String?
+  email             String?
+  gstNumber         String?
+  panNumber         String?
+  kycStatus         KycStatus     @default(PENDING)
+  kycRejectReason   String?       @db.Text
+  isActive          Boolean       @default(false) // flips true only after APPROVED
+  rating            Float         @default(0)
+  totalCompletedJobs Int          @default(0)
+  walletBalance     Float         @default(0)
+
+  documents         VendorDocument[]
+  serviceAreas      VendorServiceArea[]
+  categories        VendorCategory[]
+  assignedLeads     Lead[]
+  offers            LeadOffer[]
+  quotations        Quotation[]
+  bookings          Booking[]
+  walletTxns        WalletTransaction[]
+  payouts           Payout[]
+  liveLocation      VendorLiveLocation?
+  reviews           Review[]
+
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  @@index([kycStatus])
+}
+
+model VendorDocument {
+  id          String        @id @default(cuid())
+  vendorId    String
+  vendor      Vendor        @relation(fields: [vendorId], references: [id])
+  type        DocumentType
+  fileUrl     String
+  verified    Boolean       @default(false)
+  uploadedAt  DateTime      @default(now())
+
+  @@index([vendorId])
+}
+
+// Which category(ies) of service a vendor offers - e.g. "Packers and Movers", "Bike Transport"
+model VendorCategory {
+  id          String    @id @default(cuid())
+  vendorId    String
+  vendor      Vendor    @relation(fields: [vendorId], references: [id])
+  categoryId  String
+  category    Category  @relation(fields: [categoryId], references: [id])
+
+  @@unique([vendorId, categoryId])
+}
+
+// Which cities/localities a vendor is willing to serve - drives lead dispatch (Module 3)
+model VendorServiceArea {
+  id          String    @id @default(cuid())
+  vendorId    String
+  vendor      Vendor    @relation(fields: [vendorId], references: [id])
+  locationId  String
+  location    Location  @relation(fields: [locationId], references: [id])
+
+  @@unique([vendorId, locationId])
+}
+
+// ==================== MODULE 3: Lead Generation & Auto-Dispatch ====================
+
+model Lead {
+  id              String      @id @default(cuid())
+  customerName    String
+  customerPhone   String
+  customerId      String?
+  customer        User?       @relation(fields: [customerId], references: [id])
+  categoryId      String
+  category        Category    @relation(fields: [categoryId], references: [id])
+  locationId      String
+  location        Location    @relation(fields: [locationId], references: [id])
+  pickupAddress   String      @db.Text
+  dropAddress     String?     @db.Text
+  pickupLat       Float?
+  pickupLng       Float?
+  scheduledDate   DateTime?
+  notes           String?     @db.Text
+  status          LeadStatus  @default(NEW)
+  assignedVendorId String?
+  assignedVendor  Vendor?     @relation(fields: [assignedVendorId], references: [id])
+  broadcastRadiusKm Int       @default(15)
+  offers          LeadOffer[]
+  quotations      Quotation[]
+  booking         Booking?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([status])
+  @@index([categoryId, locationId])
+}
+
+// One row per vendor a Lead is broadcast to - Uber-style nearest-vendor-first dispatch
+model LeadOffer {
+  id            String      @id @default(cuid())
+  leadId        String
+  lead          Lead        @relation(fields: [leadId], references: [id])
+  vendorId      String
+  vendor        Vendor      @relation(fields: [vendorId], references: [id])
+  status        OfferStatus @default(PENDING)
+  distanceKm    Float?
+  offeredAt     DateTime    @default(now())
+  respondedAt   DateTime?
+  expiresAt     DateTime
+
+  @@unique([leadId, vendorId])
+  @@index([vendorId, status])
+}
+
+// ==================== MODULE 4: Booking, Quotation & Dynamic Pricing ====================
+
+// Admin-configured pricing rules per Category + VehicleType - powers the public
+// Moving Cost Estimator widget and gives vendors a suggested-price starting point.
+model PricingRule {
+  id           String       @id @default(cuid())
+  categoryId   String
+  category     Category     @relation(fields: [categoryId], references: [id])
+  vehicleType  VehicleType
+  label        String                    // e.g. "Tata Ace (750kg)"
+  baseFare     Float                     // fixed starting charge
+  perKmRate    Float                     // charge per km of distance
+  perKgRate    Float?                    // optional, for weight-based categories
+  minCharge    Float                     // floor - final price never goes below this
+  includedKm   Int          @default(0)  // km covered within baseFare before perKmRate kicks in
+  status       Status       @default(ACTIVE)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  @@index([categoryId, vehicleType])
+}
+
+model Quotation {
+  id            String          @id @default(cuid())
+  leadId        String
+  lead          Lead            @relation(fields: [leadId], references: [id])
+  vendorId      String
+  vendor        Vendor          @relation(fields: [vendorId], references: [id])
+  amount        Float
+  breakdown     Json                       // { baseFare, distanceCharge, laborCharge, items: [...] }
+  vehicleType   VehicleType?
+  notes         String?         @db.Text
+  status        QuotationStatus @default(SENT)
+  validUntil    DateTime
+  booking       Booking?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  @@index([leadId])
+  @@index([vendorId, status])
+}
+
+model Booking {
+  id            String        @id @default(cuid())
+  leadId        String        @unique
+  lead          Lead          @relation(fields: [leadId], references: [id])
+  vendorId      String
+  vendor        Vendor        @relation(fields: [vendorId], references: [id])
+  quotationId   String?       @unique
+  quotation     Quotation?    @relation(fields: [quotationId], references: [id])
+  finalAmount   Float
+  status        BookingStatus @default(PENDING)
+  scheduledDate DateTime?
+  startedAt     DateTime?
+  completedAt   DateTime?
+  cancelReason  String?       @db.Text
+  payment       Payment?
+  invoice       Invoice?
+  review        Review?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@index([vendorId, status])
+}
+
+// ==================== MODULE 5: Payments, Wallet, Commission & Payout ====================
+
+model Payment {
+  id                  String        @id @default(cuid())
+  bookingId           String        @unique
+  booking             Booking       @relation(fields: [bookingId], references: [id])
+  amount              Float
+  method              PaymentMethod
+  status              PaymentStatus @default(PENDING)
+  razorpayOrderId     String?
+  razorpayPaymentId   String?
+  razorpaySignature   String?
+  failureReason       String?       @db.Text
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  @@index([status])
+}
+
+// Platform commission rate per category - deducted before crediting vendor wallet
+model CommissionSetting {
+  id            String    @id @default(cuid())
+  categoryId    String    @unique
+  category      Category  @relation(fields: [categoryId], references: [id])
+  commissionPct Float     @default(10) // e.g. 10 = 10%
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+}
+
+model WalletTransaction {
+  id            String        @id @default(cuid())
+  vendorId      String
+  vendor        Vendor        @relation(fields: [vendorId], references: [id])
+  type          WalletTxnType
+  amount        Float
+  reason        String                    // e.g. "Booking #xyz payout", "Payout withdrawal"
+  referenceId   String?                   // bookingId or payoutId this transaction relates to
+  balanceAfter  Float
+  createdAt     DateTime      @default(now())
+
+  @@index([vendorId])
+}
+
+model Payout {
+  id            String       @id @default(cuid())
+  vendorId      String
+  vendor        Vendor       @relation(fields: [vendorId], references: [id])
+  amount        Float
+  status        PayoutStatus @default(PENDING)
+  bankAccountNo String?
+  bankIfsc      String?
+  utrNumber     String?                   // bank transaction reference once processed
+  processedAt   DateTime?
+  createdAt     DateTime     @default(now())
+
+  @@index([vendorId, status])
+}
+
+// ==================== MODULE 6: Live Tracking ====================
+
+// Latest known GPS position per vendor - updated frequently while a job is IN_PROGRESS.
+// Kept as a single row per vendor (upsert) rather than a full history table to stay light;
+// wire up a separate LocationHistory model later if a full trail/replay is needed.
+model VendorLiveLocation {
+  id        String   @id @default(cuid())
+  vendorId  String   @unique
+  vendor    Vendor   @relation(fields: [vendorId], references: [id])
+  lat       Float
+  lng       Float
+  heading   Float?              // compass bearing in degrees, optional
+  updatedAt DateTime @updatedAt
+
+  @@index([vendorId])
+}
+
+// ==================== MODULE 7: Customer Dashboard - Invoices & Reviews ====================
+
+model Invoice {
+  id            String   @id @default(cuid())
+  bookingId     String   @unique
+  booking       Booking  @relation(fields: [bookingId], references: [id])
+  invoiceNumber String   @unique
+  amount        Float
+  gstAmount     Float    @default(0)
+  totalAmount   Float
+  pdfUrl        String?
+  issuedAt      DateTime @default(now())
+
+  @@index([invoiceNumber])
+}
+
+model Review {
+  id          String   @id @default(cuid())
+  bookingId   String   @unique
+  booking     Booking  @relation(fields: [bookingId], references: [id])
+  vendorId    String
+  vendor      Vendor   @relation(fields: [vendorId], references: [id])
+  customerId  String?
+  customer    User?    @relation(fields: [customerId], references: [id])
+  rating      Int                     // 1-5
+  comment     String?  @db.Text
+  isPublished Boolean  @default(true) // admin can hide spam/abusive reviews (Module 10 moderation)
+  createdAt   DateTime @default(now())
+
+  @@index([vendorId])
+}
+
+// ==================== MODULE 9: Admin Panel Core ====================
+
+// Simple key-value store for platform-wide settings (support contact, site name,
+// default commission fallback, etc.) editable from Admin > Settings without a redeploy.
+model SiteSetting {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String   @db.Text
+  updatedAt DateTime @updatedAt
+}
+
+// ==================== MODULE 10: Referral System & Notifications ====================
+
+enum NotificationChannel {
+  SMS
+  WHATSAPP
+  EMAIL
+  PUSH
+}
+
+enum ReferralStatus {
+  PENDING
+  COMPLETED
+  REWARDED
+}
+
+model Referral {
+  id               String         @id @default(cuid())
+  referrerUserId   String
+  referrerUser     User           @relation("ReferrerUser", fields: [referrerUserId], references: [id])
+  refereePhone     String
+  refereeUserId    String?
+  refereeUser      User?          @relation("RefereeUser", fields: [refereeUserId], references: [id])
+  code             String         @unique
+  status           ReferralStatus @default(PENDING)
+  rewardAmount     Float          @default(100)
+  rewardedAt       DateTime?
+  createdAt        DateTime       @default(now())
+
+  @@index([code])
+  @@index([referrerUserId])
+}
+
+// Log of every notification attempted - useful for debugging delivery issues
+// and for an admin "notification history" screen.
+model NotificationLog {
+  id          String              @id @default(cuid())
+  recipientId String?                          // userId/vendorId if known
+  phone       String?
+  channel     NotificationChannel
+  templateKey String                           // e.g. "kyc_approved", "new_lead_offer", "quotation_sent"
+  payload     Json?
+  success     Boolean             @default(true)
+  errorMessage String?            @db.Text
+  sentAt      DateTime            @default(now())
+
+  @@index([recipientId])
+  @@index([templateKey])
+}
+
+// Push notification device tokens (Flutter apps register these via FCM)
+model DeviceToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  token     String   @unique
+  platform  String                     // "android" | "ios"
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model LocationPage {
+  id                   String   @id @default(cuid())
+  categoryId           String
+  category             Category @relation(fields: [categoryId], references: [id])
+  locationId           String
+  location             Location @relation(fields: [locationId], references: [id])
+  urlPath              String   @unique
+  templateDataOverride Json?
+  metaTitle            String?
+  metaDesc             String?  @db.Text
+  isPublished          Boolean  @default(true)
+  viewCount            Int      @default(0)
+
+  // Module 1.8 - isolated per-page custom design code (Shadow DOM rendered)
+  customHtml   String? @db.Text
+  customCss    String? @db.Text
+  customIcons  Json?
+
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@unique([categoryId, locationId])
+  @@index([urlPath])
+}
